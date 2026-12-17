@@ -1,0 +1,9 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# 本地调试截图与导出产物，不提交到源码仓库
+_debug_shots/
+*.exe
+*.pck
+build/
