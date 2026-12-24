@@ -115,7 +115,7 @@ func _initialize() -> void:
 		cb.step()
 	var alive0: Array = cb.alive_enemies()
 	for e in alive0:
-		e.shield = 0.0
+		e.clear_shield()
 	var target = null
 	for e in alive0:
 		if e.slot == 1:
@@ -140,7 +140,7 @@ func _initialize() -> void:
 		gb.step()
 	var aliveg: Array = gb.alive_enemies()
 	for e in aliveg:
-		e.shield = 0.0
+		e.clear_shield()
 	var middle = null
 	for e in aliveg:
 		if e.slot == 2:
@@ -600,7 +600,7 @@ func _initialize() -> void:
 	while not fab.is_player_turn() and not fab.is_finished():
 		fab.step()
 	for e in fab.alive_enemies():
-		e.shield = 0.0
+		e.clear_shield()
 	fab.energy = 3
 	var fatk = Content.card(&"attack")
 	fab.hand.append(fatk)
@@ -618,7 +618,25 @@ func _initialize() -> void:
 	if not okf or burned < 2 or mturns != 2:
 		fails += 1
 
-	# 难度：简单 8 / 普通 11 / 困难 14；怪物强度随节点 +10%/节点，封顶 +50% / +100%
+	# 腐肉牌：战斗内生命上限 -1，并发出“永久生命上限变化”事件
+	var rotb = BattleCore.new()
+	rotb.setup(&"wood_sword", [&"zombie"], 20.0, [], 53)
+	rotb.start()
+	while not rotb.is_player_turn() and not rotb.is_finished():
+		rotb.step()
+	rotb.energy = 3
+	var rotcard = Content.card(&"rotten_flesh")
+	rotb.hand.append(rotcard)
+	rotb.play_card(rotcard, null)
+	var rotlost := 0.0
+	for rev in rotb.drain_events():
+		if rev["type"] == "permanent_max_hp_lost":
+			rotlost += float(rev["data"].get("amount", 0.0))
+	print("rotten card max=%.1f lost_event=%.1f (expect 19.0 / 1.0)" % [rotb.player.max_hp, rotlost])
+	if abs(rotb.player.max_hp - 19.0) > 0.01 or abs(rotlost - 1.0) > 0.01:
+		fails += 1
+
+	# 难度：简单 8 / 普通 12 / 困难 16；怪物强度随节点 +10%/节点，封顶 +50% / +100%
 	var dr = load("res://src/core/run_state.gd").new()
 	dr.new_run(&"wood_sword", &"normal")
 	var dn: int = dr.max_node
@@ -629,8 +647,8 @@ func _initialize() -> void:
 	var hn: int = dr.max_node
 	dr.node_index = 11
 	var h11: float = dr.enemy_mult()
-	print("difficulty normal=%d n1 x%.2f n6 x%.2f hard=%d n11 x%.2f (expect 11 1.00 1.50 14 2.00)" % [dn, m1, m6, hn, h11])
-	if dn != 11 or abs(m1 - 1.0) > 0.001 or abs(m6 - 1.5) > 0.001 or hn != 14 or abs(h11 - 2.0) > 0.001:
+	print("difficulty normal=%d n1 x%.2f n6 x%.2f hard=%d n11 x%.2f (expect 12 1.00 1.50 16 2.00)" % [dn, m1, m6, hn, h11])
+	if dn != 12 or abs(m1 - 1.0) > 0.001 or abs(m6 - 1.5) > 0.001 or hn != 16 or abs(h11 - 2.0) > 0.001:
 		fails += 1
 
 	# --- 2. 存档往返 ---
@@ -648,6 +666,8 @@ func _initialize() -> void:
 	rs.at_rest = true
 	rs.event_nodes = [2, 4]
 	rs.node_has_event = true
+	rs.rest_chest_rolled_node = 5
+	rs.rest_chest_available = true
 	rs.save_run()
 
 	var rs2 = load("res://src/core/run_state.gd").new()
@@ -661,6 +681,9 @@ func _initialize() -> void:
 	if rs2.event_nodes.size() != 2 or not rs2.node_has_event:
 		fails += 1
 		print("event_nodes NOT persisted: ", rs2.event_nodes, " has_event=", rs2.node_has_event)
+	if rs2.rest_chest_rolled_node != 5 or not rs2.rest_chest_available:
+		fails += 1
+		print("rest chest NOT persisted: ", rs2.rest_chest_rolled_node, " avail=", rs2.rest_chest_available)
 	if not loaded or rs2.node_index != 5 or String(rs2.weapon_id) != "wood_axe" \
 			or rs2.iron != 3 or rs2.extra_cards.size() != 3 or not rs2.at_rest:
 		fails += 1

@@ -25,6 +25,7 @@ const CARD_ART := {
 	&"tnt": "res://assets/items/tnt.png",
 	&"bucket": "res://assets/items/water_bucket.png",
 	&"golden_apple": "res://assets/items/golden_apple.png",
+	&"enchanted_apple": "res://assets/items/enchanted_apple.png",
 	&"torch": "res://assets/items/torch.png",
 }
 

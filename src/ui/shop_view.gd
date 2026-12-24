@@ -3,6 +3,7 @@ extends Control
 
 const UIKit = preload("res://src/ui/ui_kit.gd")
 const Content = preload("res://src/data/content.gd")
+const Curios = preload("res://src/data/curios.gd")
 
 # 售出：{key, 名称, 图标, 单价}
 const SELL := [
@@ -23,15 +24,20 @@ const BUY := [
 # 盔甲商
 const ARMORER_BUY := [
 	{"key": "armorer_chainmail", "kind": "armor", "armor": "chainmail_armor", "name": "锁链盔甲（护甲值 +8）",
-		"icon": "res://assets/items/chainmail_armor.png", "price": 30, "limit": 4},
+		"icon": "res://assets/items/chainmail_armor.png", "price": 36, "limit": 4,
+		"desc": "护甲值 +8。装备后永久生效，可购买多件，最多 4 件。"},
 	{"key": "armorer_iron", "kind": "armor", "armor": "iron_armor", "name": "铁盔甲（护甲值 +15）",
-		"icon": "res://assets/items/iron_armor.png", "price": 72, "limit": 4},
+		"icon": "res://assets/items/iron_armor.png", "price": 90, "limit": 4,
+		"desc": "护甲值 +15。装备后永久生效，可购买多件，最多 4 件。"},
 	{"key": "armorer_diamond", "kind": "armor", "armor": "diamond_armor", "name": "钻石盔甲（护甲值 +25）",
-		"icon": "res://assets/items/diamond_armor.png", "price": 216, "limit": 4},
+		"icon": "res://assets/items/diamond_armor.png", "price": 270, "limit": 4,
+		"desc": "护甲值 +25。装备后永久生效，可购买多件，最多 4 件。"},
 	{"key": "armorer_iron_ingot", "kind": "mat", "mat": "iron", "offer": "iron", "name": "铁锭",
-		"icon": "res://assets/items/iron_ingot.png", "price": 24, "limit": 3},
+		"icon": "res://assets/items/iron_ingot.png", "price": 30, "limit": 3,
+		"desc": "制作材料，可用于升级武器、购买铁甲片、合成铁盔甲等。"},
 	{"key": "armorer_diamond_gem", "kind": "mat", "mat": "diamond", "offer": "diamond", "name": "钻石",
-		"icon": "res://assets/items/diamond.png", "price": 72, "limit": 3},
+		"icon": "res://assets/items/diamond.png", "price": 90, "limit": 3,
+		"desc": "制作材料，可用于升级武器、淬体、合成钻石盔甲等。"},
 ]
 
 var _hub_root: Control
@@ -50,6 +56,8 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = UIKit.build_theme()
 	_bg()
+	RunState.begin_shop_curios()
+	RunState.save_run()
 	_build_hub()
 	_build_buy_menu()
 	_build_trade()
@@ -63,6 +71,8 @@ func _ready() -> void:
 		_open("farmer")
 	elif OS.get_cmdline_user_args().has("--shoparmorer"):
 		_open("armorer")
+	elif OS.get_cmdline_user_args().has("--shopcurio"):
+		_open("curio")
 	elif OS.get_cmdline_user_args().has("--shopbuy"):
 		_show_buy_menu()
 
@@ -151,8 +161,9 @@ func _build_buy_menu() -> void:
 	sub.position = Vector2(0, 44)
 	sub.size = Vector2(640, 16)
 
-	_make_big_button(_buy_root, "农民", Vector2(150, 150), "farmer")
-	_make_big_button(_buy_root, "盔甲商", Vector2(350, 150), "armorer")
+	_make_big_button(_buy_root, "农民", Vector2(90, 150), "farmer")
+	_make_big_button(_buy_root, "盔甲商", Vector2(250, 150), "armorer")
+	_make_big_button(_buy_root, "奇物商", Vector2(410, 150), "curio")
 
 	var back := Button.new()
 	back.text = "返回"
@@ -286,6 +297,11 @@ func _refresh() -> void:
 			_say.text = "「盔甲是保命的家伙，\n我的价钱对得起手艺。」"
 			_portrait.texture = load("res://assets/ui/armorer.png")
 			_build_armorer_rows()
+		"curio":
+			_title.text = "购买 · 奇物商"
+			_say.text = "「每件奇物都只有一件，\n看准了再出手吧。」"
+			_portrait.texture = load("res://assets/ui/toolsmith.png")
+			_build_curio_rows()
 
 
 func _build_sell_rows() -> void:
@@ -303,14 +319,20 @@ func _build_sell_rows() -> void:
 
 func _build_buy_rows() -> void:
 	_clear_list()
+	_prune_village_freebies()
 	var y := 0.0
 	for item in BUY:
-		var bought: int = int(RunState.shop_bought.get(StringName(item["key"]), 0))
+		var key: String = String(item["key"])
+		var bought: int = int(RunState.shop_bought.get(StringName(key), 0))
 		var limit: int = int(item["limit"])
-		var row := _make_row(y, StringName(item["icon"]), String(item["name"]),
-			"%d 绿宝石　剩余 %d / %d" % [int(item["price"]), limit - bought, limit], 50.0)
+		var free: bool = RunState.has_curio(&"village_hero") and RunState.curio_village_farmer == key and bought < limit
+		var price: int = 0 if free else _shop_price(int(item["price"]))
+		var sub: String = ("免费（村庄英雄）" if free else "%d 绿宝石" % price) + "　剩余 %d / %d" % [limit - bought, limit]
+		var row := _make_row(y, StringName(item["icon"]), String(item["name"]), sub, 50.0, _shop_item_tooltip(item))
 		var btn: Button = row.get_meta("btn")
-		btn.disabled = bought >= limit or RunState.emerald < int(item["price"])
+		btn.disabled = bought >= limit or RunState.emerald < price
+		if btn.disabled:
+			btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		btn.pressed.connect(_on_buy.bind(item))
 		y += 56.0
 
@@ -328,22 +350,97 @@ func _armorer_items() -> Array:
 
 func _build_armorer_rows() -> void:
 	_clear_list()
+	_prune_village_freebies()
 	var y := 0.0
 	for item in _armorer_items():
-		var bought: int = int(RunState.shop_bought.get(StringName(item["key"]), 0))
+		var key: String = String(item["key"])
+		var bought: int = int(RunState.shop_bought.get(StringName(key), 0))
 		var limit: int = int(item["limit"])
-		var row := _make_row(y, StringName(item["icon"]), String(item["name"]),
-			"%d 绿宝石　剩余 %d / %d" % [int(item["price"]), limit - bought, limit], 44.0)
+		var free: bool = RunState.has_curio(&"village_hero") and RunState.curio_village_armorer == key and bought < limit
+		var price: int = 0 if free else _shop_price(int(item["price"]))
+		var sub: String = ("免费（村庄英雄）" if free else "%d 绿宝石" % price) + "　剩余 %d / %d" % [limit - bought, limit]
+		var row := _make_row(y, StringName(item["icon"]), String(item["name"]), sub, 44.0, _shop_item_tooltip(item))
 		var btn: Button = row.get_meta("btn")
-		btn.disabled = bought >= limit or RunState.emerald < int(item["price"])
+		btn.disabled = bought >= limit or RunState.emerald < price
+		if btn.disabled:
+			btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		btn.pressed.connect(_on_buy.bind(item))
 		y += 44.0
 
 
-func _make_row(y: float, icon_path: StringName, title: String, sub: String, row_h: float = 50.0) -> Control:
+func _shop_price(base: int) -> int:
+	return int(ceil(float(base) * RunState.curio_shop_price_multiplier()))
+
+
+func _find_shop_item(key: String, table: Array) -> Dictionary:
+	for it in table:
+		if String(it["key"]) == key:
+			return it
+	return {}
+
+
+func _prune_village_freebies() -> void:
+	if not RunState.has_curio(&"village_hero"):
+		return
+	var fk: String = RunState.curio_village_farmer
+	if fk != "":
+		var it: Dictionary = _find_shop_item(fk, BUY)
+		if it.is_empty():
+			RunState.curio_village_farmer = ""
+		else:
+			var bought: int = int(RunState.shop_bought.get(StringName(fk), 0))
+			if bought >= int(it["limit"]):
+				RunState.curio_village_farmer = ""
+	var ak: String = RunState.curio_village_armorer
+	if ak != "":
+		var it2: Dictionary = _find_shop_item(ak, _armorer_items())
+		if it2.is_empty():
+			RunState.curio_village_armorer = ""
+		else:
+			var bought2: int = int(RunState.shop_bought.get(StringName(ak), 0))
+			if bought2 >= int(it2["limit"]):
+				RunState.curio_village_armorer = ""
+
+
+func _build_curio_rows() -> void:
+	_clear_list()
+	var y := 0.0
+	for id in RunState.curio_shop_offer:
+		var bought: bool = RunState.curio_shop_bought.has(id)
+		var price: int = int(ceil(float(_curio_base_price(id)) * RunState.curio_shop_price_multiplier()))
+		var tier: int = Curios.tier_of(id)
+		var title: String = Curios.name_of(id) + ("  " + "★".repeat(tier) if tier > 0 else "")
+		var sub: String = "已购买" if bought else "%d 绿宝石" % price
+		var row := _make_row(y, StringName(Curios.icon_of(id)), title, sub, 36.0, String(Curios.def(id).get("desc", "")))
+		var btn: Button = row.get_meta("btn")
+		btn.disabled = bought or RunState.emerald < price
+		if btn.disabled:
+			btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		btn.pressed.connect(_on_buy_curio.bind(id, price))
+		y += 38.0
+
+
+func _curio_base_price(id: StringName) -> int:
+	match Curios.tier_of(id):
+		3: return 600
+		2: return 200
+		1: return 100
+	return 0
+
+
+func _shop_item_tooltip(item: Dictionary) -> String:
+	if String(item.get("kind", "")) == "card":
+		var c = Content.card(StringName(item["card"]))
+		return c.desc if c != null else ""
+	return String(item.get("desc", ""))
+
+
+func _make_row(y: float, icon_path: StringName, title: String, sub: String, row_h: float = 50.0, tooltip: String = "") -> Control:
 	var row := Control.new()
 	row.position = Vector2(0, y)
 	row.size = Vector2(304, row_h)
+	row.mouse_filter = Control.MOUSE_FILTER_STOP
+	row.tooltip_text = tooltip
 	_list_root.add_child(row)
 
 	var bg := UIKit.nine_slice("panel", 8)
@@ -379,6 +476,7 @@ func _make_row(y: float, icon_path: StringName, title: String, sub: String, row_
 	btn.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
 	btn.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
 	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.tooltip_text = tooltip
 	row.add_child(btn)
 	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -406,15 +504,26 @@ func _on_sell(item: Dictionary) -> void:
 
 func _on_buy(item: Dictionary) -> void:
 	var key: StringName = StringName(item["key"])
+	var kstr: String = String(item["key"])
 	var bought: int = int(RunState.shop_bought.get(key, 0))
 	if bought >= int(item["limit"]):
 		_toast.text = "%s 已经买满了" % item["name"]
 		return
-	if RunState.emerald < int(item["price"]):
+	var free: bool = false
+	if RunState.has_curio(&"village_hero"):
+		if RunState.curio_village_farmer == kstr or RunState.curio_village_armorer == kstr:
+			free = true
+	var price: int = 0 if free else _shop_price(int(item["price"]))
+	if RunState.emerald < price:
 		_toast.text = "绿宝石不够"
 		return
-	RunState.emerald -= int(item["price"])
+	RunState.emerald -= price
 	RunState.shop_bought[key] = bought + 1
+	if free:
+		if RunState.curio_village_farmer == kstr:
+			RunState.curio_village_farmer = ""
+		if RunState.curio_village_armorer == kstr:
+			RunState.curio_village_armorer = ""
 	match String(item.get("kind", "card")):
 		"card":
 			RunState.add_extra_card(StringName(item["card"]))
@@ -425,6 +534,40 @@ func _on_buy(item: Dictionary) -> void:
 		"mat":
 			RunState.add_loot({String(item["mat"]): 1})
 			_toast.text = "买到 %s" % item["name"]
+	if free:
+		_toast.text += "（村庄英雄免单）"
+	elif price > 0 and RunState.has_curio(&"block_of_emerald"):
+		if RunState.curio_shop_add_spend(price):
+			_toast.text += "　宝石返利 +200"
+	_refresh()
+	RunState.save_run()
+
+
+func _on_buy_curio(id: StringName, price: int) -> void:
+	if RunState.curio_shop_bought.has(id):
+		_toast.text = "这件奇物已经买过了"
+		return
+	if RunState.has_curio(id) or RunState.curio_is_destroyed(id):
+		_toast.text = "这件奇物已经拥有或损毁"
+		return
+	var p: int = int(ceil(float(_curio_base_price(id)) * RunState.curio_shop_price_multiplier()))
+	if RunState.emerald < p:
+		_toast.text = "绿宝石不够"
+		return
+	RunState.emerald -= p
+	RunState.curio_shop_bought.append(id)
+	var got_name: String = Curios.name_of(id)
+	RunState.acquire_curio(id, {"in_shop": true})
+	RunState.trigger_village_hero_shop()
+	_prune_village_freebies()
+	# 购买宝石返利本身不计入返利消费；其他奇物按实际支付计入
+	if id != &"block_of_emerald" and RunState.has_curio(&"block_of_emerald"):
+		if RunState.curio_shop_add_spend(p):
+			_toast.text = "买到 %s　宝石返利 +200" % got_name
+		else:
+			_toast.text = "买到 %s" % got_name
+	else:
+		_toast.text = "买到 %s" % got_name
 	_refresh()
 	RunState.save_run()
 

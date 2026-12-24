@@ -19,6 +19,7 @@ enum Effect {
 	TORCH,    ## 首领战专用，M1 未实现
 	CLEANSE,  ## 清除自身所有状态效果具体效果
 	POISON,   ## 给指定敌方目标挂中毒（amount2 = 等级）
+	APPLE_ENCHANTED, ## 回复生命 + 护盾 + 抗性提升
 }
 
 var id: StringName = &""

@@ -70,6 +70,7 @@ var _retry_button: Button
 var _start_shield: float = -1.0
 var _start_enemy_buffs: Array = []
 var _start_player_status: Dictionary = {}
+var _start_player_delay: float = -1.0
 
 var _enemy_views := {}
 var _card_views: Array = []
@@ -136,6 +137,17 @@ func _ready() -> void:
 	if OS.get_cmdline_user_args().has("--buffpopup"):
 		await get_tree().create_timer(1.2).timeout
 		_show_status_detail(battle.player)
+	if OS.get_cmdline_user_args().has("--rottencard"):
+		await get_tree().create_timer(0.25).timeout
+		var rc = Content.card(&"rotten_flesh")
+		battle.hand.append(rc)
+		battle.energy = 3
+		_sync_hand()
+		var before_b: float = battle.player.max_hp
+		var before_r: float = RunState.max_hp
+		_resolve(rc, null)
+		print("ROTTENCARD battle_max %.1f->%.1f run_max %.1f->%.1f" % [
+			before_b, battle.player.max_hp, before_r, RunState.max_hp])
 	# 开发用：带 --auto 时自动出牌，用来验证「点击 → 结算 → 重绘」整条链路
 	if OS.get_cmdline_user_args().has("--auto"):
 		_auto_play()
@@ -469,18 +481,35 @@ func _build_result_layer() -> void:
 # ---------------------------------------------------------------- 开战
 
 func start_battle() -> void:
-	# 事件战斗 / 从存档继续的战斗都直接用已记录的怪物，只有全新战斗才重新抽
-	if not RunState.event_battle and RunState.last_enemies.is_empty():
+	# 已记录的怪物（事件战斗 / 从存档继续 / 重试）直接用；
+	# 如果没有任何记录（例如事件战斗漏填敌人），兜底用当前节点的怪物，避免空战斗直接胜利
+	if RunState.last_enemies.is_empty():
 		RunState.last_enemies = RunState.enemies_for_node()
-	RunState.save_run()
-	# 只带入选牌界面选中的消耗牌（最多 7 张）
+	# 只带入选牌界面选中的消耗牌（最多 7 张）；要在建立快照前确定，保证失败重试后仍是同一批
 	if RunState.selected_idx.is_empty() and not RunState.extra_cards.is_empty():
 		RunState.reset_selection()
+	# 第一次进入本场战斗时建立奇物快照；重试/继续时复用
+	var had_snapshot: bool = RunState.curio_battle_active and not RunState.curio_battle_snapshot.is_empty()
+	RunState.prepare_battle_curios()
+	var snap: Dictionary = RunState.curio_battle_snapshot
+	if snap.has("selected_idx"):
+		var sel: Array = []
+		for i in snap["selected_idx"]:
+			sel.append(int(i))
+		RunState.selected_idx = sel
+	if not had_snapshot:
+		# 只保存首次开战时的状态；重试/继续不要用已经清零/消耗后的临场状态覆盖初始快照
+		RunState.save_run()
 	var extra: Array = []
 	for id in RunState.battle_consumables():
 		var c = Content.card(id)
 		if c != null:
 			extra.append(c)
+	# 麻将的临时附魔金苹果：不占选牌位，每次尝试都重新加入初始牌堆
+	for temp_id in snap.get("temp_cards", []):
+		var tc = Content.card(StringName(temp_id))
+		if tc != null:
+			extra.append(tc)
 
 	# 首次进入时记下开局状态；重新战斗沿用它（不能被清掉）
 	if _start_shield < 0.0:
@@ -491,30 +520,54 @@ func start_battle() -> void:
 				_start_enemy_buffs.append(buf)
 	if _start_player_status.is_empty():
 		_start_player_status = RunState.next_battle_status
+	if _start_player_delay < 0.0:
+		_start_player_delay = RunState.event_battle_delay
 
+	var battle_enemies: Array = RunState.last_enemies.duplicate()
+	var lead_index: int = int(snap.get("lead_index", -1))
+	var unscaled: Array = []
+	if bool(snap.get("lead", false)) and lead_index >= 0 and lead_index < battle_enemies.size():
+		battle_enemies[lead_index] = &"llama"
+		unscaled.append(lead_index)
+	var battle_max_hp: float = RunState.max_hp + float(int(snap.get("mahjong_gain", 0)))
 	battle = BattleCore.new()
 	battle.setup(
 		RunState.weapon_id,
-		RunState.last_enemies,
-		RunState.max_hp,
+		battle_enemies,
+		battle_max_hp,
 		extra,
 		0,
 		_start_shield,
 		RunState.enchants,
 		RunState.level(),
 		float(RunState.armor_value()),
-		RunState.enemy_mult()
+		RunState.enemy_mult(),
+		float(snap.get("speed_mult", 1.0)),
+		float(snap.get("damage_bonus", 0.0)),
+		unscaled
 	)
+	# 小猫唱片：本场是否可用（重试时重置为可用，胜利才损毁）
+	battle.curio_cat_available = bool(snap.get("cat", false))
+	# 重生锚：首领关无效
+	battle.curio_respawn_anchor_available = bool(snap.get("respawn_anchor", false)) and not RunState.is_boss_node()
+	if bool(snap.get("copper_bulb", false)):
+		# 战斗开始时给的 3 回合护盾：按“3 次行动”计，从开局起覆盖前 3 次玩家行动
+		battle.player.add_shield(8.0, battle.player.action_value() * 4.0, "curio_copper_bulb")
+	for st in snap.get("stew", []):
+		battle.apply_status(battle.player, StringName(st["id"]), int(st.get("turns", 2)), int(st.get("level", 1)), false, true)
+	if bool(snap.get("flint", false)):
+		for fe in battle.enemies:
+			battle.apply_status(fe, &"burn", 2, 1)
 	RunState.pre_battle_shield = 0.0
 	var foe_names: Array = []
 	for fe in battle.enemies:
 		foe_names.append(String(fe.enemy_data.id) if fe.enemy_data != null else "?")
 	print("BATTLE_SETUP enemies=%s delay=%.2f maxhp=%.0f playerhp=%.0f" % [str(foe_names), RunState.event_battle_delay, RunState.max_hp, battle.player.max_hp])
 
-	# 事件战斗：玩家开场被蛛网拖慢
-	if RunState.event_battle_delay > 0.0:
-		battle.player.next_action_time += RunState.event_battle_delay * battle.player.action_value()
-		RunState.event_battle_delay = 0.0
+	# 事件战斗：玩家开场被蛛网拖慢（重试/继续时沿用同一个延迟）
+	if _start_player_delay > 0.0:
+		battle.player.next_action_time += _start_player_delay * battle.player.action_value()
+	RunState.event_battle_delay = 0.0
 
 	# 事件战斗的全场增益（赏金猎人：三只僵尸带力量 1 + 迅捷 1）；重新战斗也重放
 	for buf in _start_enemy_buffs:
@@ -528,7 +581,7 @@ func start_battle() -> void:
 	if not _start_player_status.is_empty():
 		var ns: Dictionary = _start_player_status
 		battle.apply_status(battle.player, StringName(ns["id"]),
-			int(ns.get("turns", 2)), int(ns.get("level", 1)))
+			int(ns.get("turns", 2)), int(ns.get("level", 1)), false, true)
 		RunState.next_battle_status = {}
 
 	battle.start()
@@ -1143,6 +1196,15 @@ func _handle_event(ev: Dictionary) -> void:
 			var xv2 = _enemy_views.get(d["uid"])
 			if xv2 != null:
 				_play_explosion(xv2.global_position + xv2.size * 0.5)
+		"curio_cat_block":
+			_spawn_float("小猫唱片挡住爆炸", _player_center() + Vector2(0, -42), UIKit.C_SHIELD)
+		"curio_respawn_anchor":
+			_spawn_float("重生锚触发", _player_center() + Vector2(0, -42), UIKit.C_GOLD)
+			RunState.destroy_curio(&"respawn_anchor")
+		"permanent_max_hp_lost":
+			RunState.max_hp = max(1.0, RunState.max_hp - float(d.get("amount", 0.0)))
+			RunState.save_run()
+			_spawn_float("上限 -%.2f" % float(d["amount"]), _player_center() + Vector2(0, 4), Color("ff8a8a"))
 		"player_heal":
 			_spawn_float("+%.2f" % d["amount"], _player_center() + Vector2(0, -18), Color("5ce07a"))
 			if _player_flash != null:
@@ -1213,6 +1275,8 @@ func _show_result(win: bool) -> void:
 			var idx: int = RunState.extra_cards.find(id)
 			if idx >= 0:
 				RunState.extra_cards.remove_at(idx)
+		# 战斗内的奇物成长/消耗/损毁只在胜利时正式提交
+		RunState.commit_battle_curios(battle.consumed_cards.size(), battle.curio_cat_used)
 		_retry_button.visible = false
 		_result_label.text = "胜利！"
 		_result_label.add_theme_color_override("font_color", UIKit.C_GOLD)

@@ -237,7 +237,7 @@ func _build_tier_row(tier: int) -> void:
 	gem.position = Vector2(10, 8)
 	gem.size = Vector2(18, 18)
 
-	var price := UIKit.make_label(str(Enchants.TIER_COST[tier]), 12, Color("3ddc84"))
+	var price := UIKit.make_label(str(RunState.curio_enchant_cost(int(Enchants.TIER_COST[tier]))), 12, Color("3ddc84"))
 	row.add_child(price)
 	price.position = Vector2(32, 9)
 	price.size = Vector2(60, 16)
@@ -326,7 +326,7 @@ func _refresh() -> void:
 
 		var offer: Label = row.get_meta("offer")
 		var desc: Label = row.get_meta("desc")
-		var ok_price: bool = RunState.emerald >= int(Enchants.TIER_COST[tier])
+		var ok_price: bool = RunState.emerald >= RunState.curio_enchant_cost(int(Enchants.TIER_COST[tier]))
 		var left: bool = used < Enchants.MAX_USES
 
 		var o: Dictionary = _offers.get(tier, {})
@@ -366,7 +366,7 @@ func _roll_offers() -> void:
 
 
 func _on_refresh(tier: int) -> void:
-	var cost := 10
+	var cost: int = RunState.curio_enchant_cost(10)
 	if RunState.emerald < cost:
 		_toast.text = "绿宝石不够（刷新需要 %d）" % cost
 		return
@@ -397,7 +397,7 @@ func _on_buy(tier: int) -> void:
 	if used >= Enchants.MAX_USES:
 		_toast.text = "这一档已经用满 %d 次了" % Enchants.MAX_USES
 		return
-	var cost: int = int(Enchants.TIER_COST[tier])
+	var cost: int = RunState.curio_enchant_cost(int(Enchants.TIER_COST[tier]))
 	if RunState.emerald < cost:
 		_toast.text = "绿宝石不够（需要 %d）" % cost
 		return

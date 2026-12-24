@@ -23,6 +23,7 @@ const FX_APPLE := 7
 const FX_TORCH := 8
 const FX_CLEANSE := 9
 const FX_POISON := 10
+const FX_APPLE_ENCHANTED := 11
 
 ## 起始牌组（DESIGN.md 5.3）
 const STARTING_DECK := [
@@ -120,6 +121,11 @@ static var _card_defs := {
 	&"diamond_pickaxe": {
 		"name": "钻石镐", "cost": 1, "kind": KIND_CONSUMABLE, "effect": FX_DRAW,
 		"amount": 3.0, "desc": "抽 3 张牌。打出后消耗。",
+	},
+	&"enchanted_apple": {
+		"name": "附魔金苹果", "cost": 2, "kind": KIND_CONSUMABLE, "effect": FX_APPLE_ENCHANTED,
+		"desc": "回复 6 点生命，获得 16 点护盾（持续 3 回合）和抗性提升 1（持续 3 回合）。临时消耗牌，不占选牌位。",
+		"amount": 6.0, "amount2": 16.0,
 	},
 	&"pufferfish": {
 		"name": "河豚", "cost": 0, "kind": KIND_CONSUMABLE, "effect": FX_POISON,

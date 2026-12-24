@@ -53,6 +53,17 @@ const BURN_DAMAGE := 2.0
 ## 难度倍率：怪物攻击力与生命值
 var enemy_scale: float = 1.0
 
+## 奇物增伤乘区（原伤 -> 力量 -> 魔咒 -> 奇物 -> 护甲 -> 抗性）
+var curio_damage_bonus: float = 0.0
+## 小猫唱片：本场是否可用（触发后置 false）/ 是否已实际触发
+var curio_cat_available: bool = false
+var curio_cat_used: bool = false
+## 不应用难度倍率的敌人下标（流浪拴绳替换的羊驼）
+var _unscaled_indices: Array = []
+## 重生锚：是否有可用次数 / 本场是否已触发
+var curio_respawn_anchor_available: bool = false
+var curio_respawn_anchor_used: bool = false
+
 var rng := RandomNumberGenerator.new()
 
 ## 掉落/经济专用 RNG。和战斗 RNG 分开，避免以后调整掉落时
@@ -119,9 +130,14 @@ func setup(
 	p_enchants: Dictionary = {},
 	p_level: int = 0,
 	p_armor: float = 0.0,
-	p_enemy_scale: float = 1.0
+	p_enemy_scale: float = 1.0,
+	p_curio_speed: float = 1.0,
+	p_curio_damage: float = 0.0,
+	p_unscaled_indices: Array = []
 ) -> void:
 	enemy_scale = p_enemy_scale
+	curio_damage_bonus = p_curio_damage
+	_unscaled_indices = p_unscaled_indices.duplicate()
 	enchants = p_enchants
 	# 1 级：每次抽牌 +1；3 级：每回合 4 费
 	draw_count = DRAW_PER_ACTION + (1 if p_level >= 1 else 0)
@@ -141,20 +157,19 @@ func setup(
 	player.armor = clamp(p_armor, 0.0, 100.0)
 	player.weapon = Content.weapon(p_weapon_id)
 	# 效率：每级速度 +5%
-	player.base_speed = player.weapon.speed * (1.0 + 0.05 * float(int(enchants.get(&"efficiency", 0))))
+	player.base_speed = player.weapon.speed * (1.0 + 0.05 * float(int(enchants.get(&"efficiency", 0)))) * p_curio_speed
 	player.recalc_speed()
 	player.next_action_time = player.action_value()
 	if p_pre_battle_shield > 0.0:
 		# 铁甲片：持续到你第 2 次行动开始（DESIGN.md 7.4）
-		player.shield = p_pre_battle_shield
-		player.shield_expiry = player.action_value() * 2.0
+		player.add_shield(p_pre_battle_shield, player.action_value() * 2.0, "pre_battle")
 
 	enemies.clear()
 	var n_enemies: int = enemy_ids.size()
 	var start_slot: int = max(0, (ENEMY_CAP - n_enemies) / 2)
 	var slot_i := 0
 	for id in enemy_ids:
-		enemies.append(_make_enemy(id, rng.randf_range(0.0, 1.0), start_slot + slot_i))
+		enemies.append(_make_enemy(id, rng.randf_range(0.0, 1.0), start_slot + slot_i, not _unscaled_indices.has(slot_i)))
 		slot_i += 1
 
 	# 超级蜘蛛自带力量 1 / 迅捷 1 / 抗性提升 1，持续 99 次自身行动
@@ -194,7 +209,7 @@ func _free_slot() -> int:
 	return 0
 
 
-func _make_enemy(id: StringName, roll: float, p_slot: int = -1):
+func _make_enemy(id: StringName, roll: float, p_slot: int = -1, p_scaled: bool = true):
 	# 僵尸生成：90% 普通 / 5% 铁剑僵尸 / 5% 小僵尸
 	if id == &"zombie":
 		var variant: float = rng.randf()
@@ -212,9 +227,9 @@ func _make_enemy(id: StringName, roll: float, p_slot: int = -1):
 	_name_counters[base_name] = n
 	e.display_name = "%s%d" % [base_name, n]
 	var base_hp: float = float(rng.randi_range(int(data.hp_min), int(data.hp_max))) if data.hp_max > 0.0 else data.max_hp
-	e.max_hp = base_hp * enemy_scale
+	e.max_hp = base_hp * (enemy_scale if p_scaled else 1.0)
 	e.hp = e.max_hp
-	e.attack_flat = data.attack * enemy_scale
+	e.attack_flat = data.attack * (enemy_scale if p_scaled else 1.0)
 	e.base_speed = rng.randf_range(data.speed_min, data.speed_max)
 	e.recalc_speed()
 	e.next_action_time = e.action_value()
@@ -231,8 +246,7 @@ func _make_enemy(id: StringName, roll: float, p_slot: int = -1):
 		apply_status(e, [&"strength", &"haste", &"resistance"][pick], 9, 1)
 
 	if data.shield_chance > 0.0 and roll < data.shield_chance:
-		e.shield = data.shield_value
-		e.shield_expiry = INF
+		e.add_shield(data.shield_value, INF, "enemy")
 	return e
 
 
@@ -370,15 +384,52 @@ func play_card(card, target = null) -> bool:
 	return true
 
 
+func _trigger_respawn_anchor() -> void:
+	curio_respawn_anchor_available = false
+	curio_respawn_anchor_used = true
+	player.alive = true
+	player.hp = max(1.0, min(player.max_hp, 1.0))
+	# “视作本次战斗胜利”：清空剩余敌人并照常结算击杀奖励
+	for e in enemies:
+		if e.is_alive():
+			e.hp = 0.0
+			e.alive = false
+			_on_enemy_death(e)
+	emit("curio_respawn_anchor", {})
+
+
 func _check_finish() -> void:
+	if not player.is_alive() and curio_respawn_anchor_available and not _alive_enemies().is_empty():
+		_trigger_respawn_anchor()
 	if not player.is_alive() or _alive_enemies().is_empty():
 		if phase != Phase.FINISHED:
 			phase = Phase.FINISHED
 			emit("battle_end", {"win": is_player_win()})
 
 
+func _tick_start_round_statuses(unit) -> void:
+	# 战斗开始时施加的正面状态：不随第一次行动结束扣层，
+	# 而在之后的每个玩家回合开始时扣 1 层，从而覆盖 2 个完整的“玩家+敌方”回合。
+	if unit.statuses.is_empty():
+		return
+	var keep: Array = []
+	for s in unit.statuses:
+		if not bool(s.get("start_round", false)):
+			keep.append(s)
+			continue
+		s["turns"] = int(s["turns"]) - 1
+		if int(s["turns"]) > 0:
+			keep.append(s)
+		else:
+			emit("status_remove", {"uid": unit.uid, "id": s["id"]})
+	unit.statuses = keep
+	unit.recalc_speed()
+
+
 func _begin_player_turn() -> void:
 	player_actions += 1
+	if player_actions >= 2:
+		_tick_start_round_statuses(player)
 
 	# 1. 弃掉全部手牌
 	for c in hand:
@@ -462,9 +513,7 @@ func _alive_enemies() -> Array:
 
 
 func _expire(actor) -> void:
-	if actor.shield > 0.0 and actor.shield_expiry <= time_now:
-		actor.shield = 0.0
-		actor.shield_expiry = INF
+	actor.expire_shields(time_now)
 	if actor.atk_buff != 0.0 and actor.atk_buff_expiry <= time_now:
 		actor.atk_buff = 0.0
 		actor.atk_buff_expiry = INF
@@ -532,19 +581,28 @@ func _play_card(card, target = null) -> void:
 			_heal_player(card.amount)
 		_Card.Effect.ROTTEN:
 			_heal_player(card.amount)
+			var old_max: float = player.max_hp
 			player.max_hp = max(1.0, player.max_hp - card.max_hp_cost)
 			player.hp = min(player.hp, player.max_hp)
+			var lost: float = old_max - player.max_hp
+			if lost > 0.0:
+				# 腐肉的生命上限惩罚是永久跨战斗的，交给界面同步回 RunState
+				emit("permanent_max_hp_lost", {"amount": lost})
 		_Card.Effect.AOE:
 			# 3 号位（下标 2）播爆炸特效
 			emit("tnt", {"slot": 2})
 			for e in _alive_enemies():
-				_deal_to_enemy(e, card.amount, true)
+				_deal_to_enemy(e, card.amount, false)
 		_Card.Effect.DELAY:
 			if target != null and target.is_alive():
 				target.next_action_time += card.amount * target.action_value()
 		_Card.Effect.APPLE:
 			_heal_player(card.amount)
 			_gain_shield(player, card.amount2, time_now + player.action_value() * 2.0)
+		_Card.Effect.APPLE_ENCHANTED:
+			_heal_player(card.amount)
+			_gain_shield(player, card.amount2, time_now + player.action_value() * 3.0, "enchanted_apple")
+			apply_status(player, &"resistance", 3, 1)
 		_Card.Effect.POISON:
 			if target != null and target.is_alive():
 				apply_status(target, &"poison", int(card.amount), int(card.amount2))
@@ -597,15 +655,14 @@ func _do_attack(card, target) -> void:
 				if j >= 0 and j < ordered.size():
 					cleave_targets.append(ordered[j])
 
-	# 主目标吃满抗性后的「最终伤害」，横扫就按它的比例分出去
-	# （横扫目标各自再吃自己的护甲）
-	var main_final: float = _with_resistance(target, dmg)
+	# 主目标扣盾前的最终伤害（含力量/魔咒/奇物、护甲、抗性），横扫按它的比例分出去
+	var main_final: float = _incoming_damage(target, dmg)
 	var overkill := _deal_to_enemy(target, dmg, player.weapon.ignore_shield)
 
 	for e in cleave_targets:
 		if e.is_alive():
-			# 横扫只看主目标的最终伤害，不再对溅射目标单独算抗性/魔咒
-			_deal_to_enemy(e, main_final * cleave_ratio(), player.weapon.ignore_shield, false)
+			# 横扫伤害不吃相邻目标的护甲/抗性，但会被其护盾吸收
+			_deal_to_enemy(e, main_final * cleave_ratio(), player.weapon.ignore_shield, false, false)
 
 	# 火焰附加：攻击目标与横扫目标都挂上着火
 	var fire_rank: int = int(enchants.get(&"fire_aspect", 0))
@@ -635,7 +692,7 @@ func _lowest_hp_enemy():
 # ---------------------------------------------------------------- 状态效果
 
 ## 施加状态。同 id 只刷新持续次数，不叠加、也不重置累积起点。
-func apply_status(unit, id: StringName, turns: int, level: int = 1, additive: bool = false) -> void:
+func apply_status(unit, id: StringName, turns: int, level: int = 1, additive: bool = false, battle_start: bool = false) -> void:
 	# 蜘蛛系（蜘蛛 / 洞穴蜘蛛 / 超级蜘蛛）免疫中毒
 	if id == &"poison" and unit.enemy_data != null and unit.enemy_data.id in Enchants.ARTHROPOD:
 		return
@@ -647,10 +704,16 @@ func apply_status(unit, id: StringName, turns: int, level: int = 1, additive: bo
 			s["turns"] = int(s["turns"]) + turns if additive else turns
 			# 同级或更低级的施加不会把等级顶下去
 			s["level"] = maxi(int(s["level"]), level)
+			# 战斗开始时施加的正面状态按“完整回合”计，覆盖/刷新时保留这个标记
+			if battle_start:
+				s["start_round"] = true
 			unit.recalc_speed()
 			emit("status_refresh", {"uid": unit.uid, "id": id})
 			return
-	unit.statuses.append({"id": id, "turns": turns, "level": level, "last_settle": time_now})
+	var ns: Dictionary = {"id": id, "turns": turns, "level": level, "last_settle": time_now}
+	if battle_start:
+		ns["start_round"] = true
+	unit.statuses.append(ns)
 	unit.recalc_speed()
 	emit("status_add", {"uid": unit.uid, "id": id})
 
@@ -664,9 +727,9 @@ func _settle_statuses(unit) -> void:
 		if s["id"] == &"poison" and elapsed > 0.0:
 			# 1 级 50 / 2 级 25 / 3 级 12.5 行动值换 1 点伤害
 			var interval: float = POISON_AV / pow(2.0, float(int(s["level"]) - 1))
-			_poison_damage(unit, elapsed / interval)
+			_poison_damage(unit, _with_resistance(unit, elapsed / interval))
 		elif s["id"] == &"burn":
-			_burn_damage(unit, BURN_DAMAGE)
+			_burn_damage(unit, _with_resistance(unit, BURN_DAMAGE))
 		s["last_settle"] = time_now
 
 
@@ -676,6 +739,9 @@ func _end_turn_statuses(unit) -> void:
 		return
 	var keep: Array = []
 	for s in unit.statuses:
+		if bool(s.get("start_round", false)):
+			keep.append(s)
+			continue
 		s["turns"] = int(s["turns"]) - 1
 		if int(s["turns"]) > 0:
 			keep.append(s)
@@ -705,7 +771,7 @@ func _poison_damage(unit, dmg: float) -> void:
 			_on_enemy_death(unit)
 
 
-## 着火伤害：固定 2 点，盔甲不减免（也不吃抗性，和中毒一样是状态直伤）
+## 着火伤害：固定 2 点，盔甲不减免，但受抗性提升影响（状态直伤）
 func _burn_damage(unit, dmg: float) -> void:
 	if dmg <= 0.0 or not unit.is_alive():
 		return
@@ -772,6 +838,8 @@ func _enchant_damage(target) -> float:
 func _attack_damage(target, mult: float) -> float:
 	var d: float = _with_strength(player, player.weapon.damage * mult)
 	d += _enchant_damage(target)
+	# 奇物增伤：在力量/魔咒之后、护甲/抗性之前，单独乘区
+	d *= (1.0 + curio_damage_bonus)
 	return d
 
 
@@ -785,15 +853,9 @@ func cleave_ratio() -> float:
 
 # ---------------------------------------------------------------- 伤害结算
 
-func _gain_shield(unit, amount: float, expiry: float) -> void:
-	# 注意：单位初始 shield_expiry 是 INF（表示"永久"），
-	# 所以护盾为 0 时必须直接覆盖过期时间，否则 max() 会让护盾永不过期。
-	if unit.shield <= 0.0:
-		unit.shield = amount
-		unit.shield_expiry = expiry
-	else:
-		unit.shield += amount
-		unit.shield_expiry = max(unit.shield_expiry, expiry)
+func _gain_shield(unit, amount: float, expiry: float, kind: String = "") -> void:
+	# 不同来源分别计时，由 Combatant 的护盾条目管理
+	unit.add_shield(amount, expiry, kind)
 
 
 ## 怪物死亡的统一出口：发死亡事件 + 掷绿宝石
@@ -820,16 +882,21 @@ func _heal_player(amount: float) -> void:
 		emit("player_heal", {"amount": real})
 
 
-func _deal_to_enemy(e, raw: float, ignore_shield: bool, apply_res: bool = true) -> float:
+func _incoming_damage(unit, raw: float, apply_res: bool = true, apply_armor: bool = true) -> float:
+	var dmg: float = _with_resistance(unit, raw) if apply_res else raw
+	if apply_armor:
+		dmg *= _armor_factor(unit)
+	return dmg
+
+
+func _deal_to_enemy(e, raw: float, ignore_shield: bool, apply_res: bool = true, apply_armor: bool = true) -> float:
 	## 返回「溢出伤害」：打穿目标 HP 之后剩余的部分（斧头顺劈用）
 	if not e.is_alive():
 		return 0.0
-	var dmg: float = _with_resistance(e, raw) if apply_res else raw
-	dmg *= _armor_factor(e)
+	var dmg: float = _incoming_damage(e, raw, apply_res, apply_armor)
 	var absorbed: float = 0.0
 	if not ignore_shield:
-		absorbed = min(e.shield, dmg)
-		e.shield -= absorbed
+		absorbed = e.absorb_shield(dmg)
 		dmg -= absorbed
 	var overkill := 0.0
 	if dmg > 0.0:
@@ -850,8 +917,7 @@ func _deal_to_enemy(e, raw: float, ignore_shield: bool, apply_res: bool = true) 
 func _deal_to_player(raw: float) -> void:
 	# 抗性与护甲是两个独立的乘区
 	var dmg: float = _with_resistance(player, raw) * _armor_factor(player)
-	var absorbed: float = min(player.shield, dmg)
-	player.shield -= absorbed
+	var absorbed: float = player.absorb_shield(dmg)
 	dmg -= absorbed
 	if dmg > 0.0:
 		dmg = max(1.0, dmg)
@@ -877,7 +943,13 @@ func _take_enemy_turn(e) -> void:
 		emit("enemy_act", {"uid": e.uid, "name": e.display_name, "skill": skill})
 	elif e.self_destruct:
 		emit("enemy_act", {"uid": e.uid, "name": e.display_name, "skill": skill})
-		_deal_to_player(e.attack_value())
+		if curio_cat_available:
+			# 小猫唱片先于护盾触发：本次爆炸伤害直接清零，不消耗护盾
+			curio_cat_available = false
+			curio_cat_used = true
+			emit("curio_cat_block", {"uid": e.uid})
+		else:
+			_deal_to_player(e.attack_value())
 		emit("explode", {"uid": e.uid})
 		e.hp = 0.0
 		e.alive = false

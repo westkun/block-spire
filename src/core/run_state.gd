@@ -1,6 +1,9 @@
 extends Node
 
 const Events = preload("res://src/data/events.gd")
+const Curios = preload("res://src/data/curios.gd")
+const Content = preload("res://src/data/content.gd")
+const Enchants = preload("res://src/data/enchants.gd")
 ## 单局状态（跨场景传递）：武器、材料、节点进度。
 
 const MAX_HP_CAP := 25.0
@@ -8,8 +11,8 @@ const MAX_HP_CAP := 25.0
 ## 难度表：节点总数 / 怪物攻击与生命倍率
 const DIFFICULTY_DEFS := {
 	&"easy": {"name": "简单", "nodes": 8, "max_bonus": 0.0, "desc": "原版数值，8 个节点。"},
-	&"normal": {"name": "普通", "nodes": 11, "max_bonus": 0.5, "desc": "11 个节点，每过 1 节点怪物 +10%（上限 +50%）。"},
-	&"hard": {"name": "困难", "nodes": 14, "max_bonus": 1.0, "desc": "14 个节点，每过 1 节点怪物 +10%（上限 +100%）。"},
+	&"normal": {"name": "普通", "nodes": 12, "max_bonus": 0.5, "desc": "12 个节点，每过 1 节点怪物 +10%（上限 +50%）。"},
+	&"hard": {"name": "困难", "nodes": 16, "max_bonus": 1.0, "desc": "16 个节点，每过 1 节点怪物 +10%（上限 +100%）。"},
 }
 ## 本局难度
 var difficulty: StringName = &"easy"
@@ -104,6 +107,10 @@ func add_xp(n: int) -> void:
 var node_has_event: bool = false
 var event_rolled_node: int = -1
 
+## 休整界面随机宝箱：每个节点只判定一次
+var rest_chest_rolled_node: int = -1
+var rest_chest_available: bool = false
+
 ## 正在进行的事件
 var event_id: StringName = &""
 var event_node: String = ""
@@ -166,6 +173,34 @@ var enchant_uses: Dictionary = {1: 0, 2: 0, 3: 0}
 
 const SAVE_PATH := "user://run_save.json"
 
+# ---------------------------------------------------------------- 奇物
+## 当前拥有的奇物 id（复制碎片会重复出现）
+var curios: Array = []
+## 本局已经损毁的奇物 id：不可再获取
+var curios_destroyed: Array = []
+## 奇物计数：{ "crafter": {"cost": 3}, "majang": {"hp": 2}, ... }
+var curio_state: Dictionary = {}
+## 麻将额外提供的生命上限（在常规 25 上限之外）
+var curio_max_hp_bonus: float = 0.0
+## 本节点是否已经结算过“进入新节点”奇物效果
+var curio_node_triggered: int = -1
+## 战斗奇物快照（只在一场战斗期间有效，失败重试/继续时复用）
+var curio_battle_active: bool = false
+var curio_battle_snapshot: Dictionary = {}
+## 当前商店区域的奇物商库存/限购/宝石返利累计
+var curio_shop_node: int = -1
+var curio_shop_offer: Array = []
+var curio_shop_bought: Array = []
+var curio_shop_spend: int = 0
+var curio_shop_refunded: bool = false
+## 村庄英雄当前商店区域的免单结果
+var curio_village_shop_node: int = -1
+var curio_village_triggered: bool = false
+var curio_village_farmer: String = ""
+var curio_village_armorer: String = ""
+## 最近的提示记录（仅用于自检；不写入存档）
+var notice_log: Array = []
+
 
 func difficulty_name() -> String:
 	return String(DIFFICULTY_DEFS.get(difficulty, DIFFICULTY_DEFS[&"easy"])["name"])
@@ -209,6 +244,8 @@ func new_run(w: StringName, diff: StringName = &"easy") -> void:
 	run_cleared = false
 	node_has_event = false
 	event_rolled_node = -1
+	rest_chest_rolled_node = -1
+	rest_chest_available = false
 	event_nodes = []
 	selected_idx = []
 	enchant_nodes = []
@@ -223,6 +260,23 @@ func new_run(w: StringName, diff: StringName = &"easy") -> void:
 	shop_armorer_diamond_offer = false
 	enchants = {}
 	enchant_uses = {1: 0, 2: 0, 3: 0}
+	curios = []
+	curios_destroyed = []
+	curio_state = {}
+	curio_max_hp_bonus = 0.0
+	curio_node_triggered = -1
+	curio_battle_active = false
+	curio_battle_snapshot = {}
+	curio_shop_node = -1
+	curio_shop_offer = []
+	curio_shop_bought = []
+	curio_shop_spend = 0
+	curio_shop_refunded = false
+	curio_village_shop_node = -1
+	curio_village_triggered = false
+	curio_village_farmer = ""
+	curio_village_armorer = ""
+	notice_log = []
 	clear_event()
 
 
@@ -346,6 +400,13 @@ func _enemy_str_list() -> Array:
 	return out
 
 
+func _str_list(arr: Array) -> Array:
+	var out: Array = []
+	for v in arr:
+		out.append(String(v))
+	return out
+
+
 func save_run() -> void:
 	var cards: Array = []
 	for id in extra_cards:
@@ -369,6 +430,8 @@ func save_run() -> void:
 		"at_rest": at_rest,
 		"node_has_event": node_has_event,
 		"event_rolled_node": event_rolled_node,
+		"rest_chest_rolled_node": rest_chest_rolled_node,
+		"rest_chest_available": rest_chest_available,
 		"event_id": String(event_id),
 		"event_node": event_node,
 		"event_done": event_done,
@@ -387,6 +450,22 @@ func save_run() -> void:
 		"enchants": enchants,
 		"enchant_uses": enchant_uses,
 		"last_enemies": _enemy_str_list(),
+		"curios": _str_list(curios),
+		"curios_destroyed": _str_list(curios_destroyed),
+		"curio_state": curio_state,
+		"curio_max_hp_bonus": curio_max_hp_bonus,
+		"curio_node_triggered": curio_node_triggered,
+		"curio_battle_active": curio_battle_active,
+		"curio_battle_snapshot": curio_battle_snapshot,
+		"curio_shop_node": curio_shop_node,
+		"curio_shop_offer": _str_list(curio_shop_offer),
+		"curio_shop_bought": _str_list(curio_shop_bought),
+		"curio_shop_spend": curio_shop_spend,
+		"curio_shop_refunded": curio_shop_refunded,
+		"curio_village_shop_node": curio_village_shop_node,
+		"curio_village_triggered": curio_village_triggered,
+		"curio_village_farmer": curio_village_farmer,
+		"curio_village_armorer": curio_village_armorer,
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:
@@ -427,6 +506,8 @@ func load_save() -> bool:
 	at_rest = bool(d.get("at_rest", true))
 	node_has_event = bool(d.get("node_has_event", false))
 	event_rolled_node = int(d.get("event_rolled_node", -1))
+	rest_chest_rolled_node = int(d.get("rest_chest_rolled_node", -1))
+	rest_chest_available = bool(d.get("rest_chest_available", false))
 	event_id = StringName(d.get("event_id", ""))
 	event_node = String(d.get("event_node", ""))
 	event_done = bool(d.get("event_done", false))
@@ -466,6 +547,35 @@ func load_save() -> bool:
 		extra_cards.append(StringName(c))
 	run_cleared = false
 	last_loot = {}
+	curios = []
+	for id in d.get("curios", []):
+		curios.append(StringName(id))
+	curios_destroyed = []
+	for id in d.get("curios_destroyed", []):
+		curios_destroyed.append(StringName(id))
+	curio_state = {}
+	var raw_cs = d.get("curio_state", {})
+	if typeof(raw_cs) == TYPE_DICTIONARY:
+		for k in raw_cs.keys():
+			curio_state[String(k)] = raw_cs[k]
+	curio_max_hp_bonus = float(d.get("curio_max_hp_bonus", 0.0))
+	curio_node_triggered = int(d.get("curio_node_triggered", -1))
+	curio_battle_active = bool(d.get("curio_battle_active", false))
+	var raw_bs = d.get("curio_battle_snapshot", {})
+	curio_battle_snapshot = raw_bs if typeof(raw_bs) == TYPE_DICTIONARY else {}
+	curio_shop_node = int(d.get("curio_shop_node", -1))
+	curio_shop_offer = []
+	for id in d.get("curio_shop_offer", []):
+		curio_shop_offer.append(StringName(id))
+	curio_shop_bought = []
+	for id in d.get("curio_shop_bought", []):
+		curio_shop_bought.append(StringName(id))
+	curio_shop_spend = int(d.get("curio_shop_spend", 0))
+	curio_shop_refunded = bool(d.get("curio_shop_refunded", false))
+	curio_village_shop_node = int(d.get("curio_village_shop_node", -1))
+	curio_village_triggered = bool(d.get("curio_village_triggered", false))
+	curio_village_farmer = String(d.get("curio_village_farmer", ""))
+	curio_village_armorer = String(d.get("curio_village_armorer", ""))
 	return true
 
 
@@ -613,6 +723,687 @@ func ensure_node_event() -> void:
 	if node_has_shop:
 		shop_armorer_iron_offer = rng.randf() < 0.5
 		shop_armorer_diamond_offer = rng.randf() < 0.3
+
+
+## 每次到达新的休整节点时判定一次：5% 出现小宝箱
+func roll_rest_chest() -> void:
+	if rest_chest_rolled_node == node_index:
+		return
+	rest_chest_rolled_node = node_index
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	rest_chest_available = rng.randf() < curio_chest_chance()
+
+
+# ---------------------------------------------------------------- 奇物逻辑
+
+const FARMER_KEYS := ["carrot_card", "bread_card", "steak_card", "gcarrot_card"]
+const ARMORER_KEYS := ["armorer_chainmail", "armorer_iron", "armorer_diamond", "armorer_iron_ingot", "armorer_diamond_gem"]
+
+
+func has_curio(id: StringName) -> bool:
+	return curios.has(id)
+
+
+func curio_count(id: StringName) -> int:
+	var n: int = 0
+	for c in curios:
+		if c == id:
+			n += 1
+	return n
+
+
+func curio_is_destroyed(id: StringName) -> bool:
+	return curios_destroyed.has(id)
+
+
+func curio_counter(id: StringName, key: String) -> int:
+	var k: String = String(id)
+	if not curio_state.has(k):
+		return 0
+	return int(curio_state[k].get(key, 0))
+
+
+func curio_set_counter(id: StringName, key: String, value: int) -> void:
+	var k: String = String(id)
+	if not curio_state.has(k):
+		curio_state[k] = {}
+	curio_state[k][key] = value
+
+
+func curio_add_counter(id: StringName, key: String, delta: int) -> int:
+	var n: int = curio_counter(id, key) + delta
+	curio_set_counter(id, key, n)
+	return n
+
+
+func base_max_hp() -> float:
+	return max(1.0, max_hp - curio_max_hp_bonus)
+
+
+func curio_enchant_cost(base: int) -> int:
+	return int(ceil(float(base) * curio_enchant_price_multiplier()))
+
+
+func curio_pool_available() -> Array:
+	return Curios.available_ids(curios, curios_destroyed, has_curio(&"music_disc_5"))
+
+
+func curio_pick_random(rng: RandomNumberGenerator) -> StringName:
+	return Curios.pick_random(rng, curio_pool_available())
+
+
+func curio_damage_bonus() -> float:
+	var bonus: float = 0.0
+	if has_curio(&"emerald_bed"):
+		bonus += float(int(floor(float(emerald) / 100.0))) * 0.15
+	if has_curio(&"crafter"):
+		bonus += float(curio_counter(&"crafter", "cost")) * 0.03
+	return bonus
+
+
+func curio_speed_multiplier() -> float:
+	return 1.10 if has_curio(&"copper_boots") else 1.0
+
+
+func curio_chest_chance() -> float:
+	return 0.20 if has_curio(&"buried_treasure_map") else 0.05
+
+
+func curio_shop_price_multiplier() -> float:
+	return 0.75 if has_curio(&"villager_badge_master") else 1.0
+
+
+func curio_enchant_price_multiplier() -> float:
+	return 0.75 if has_curio(&"bookshelf") else 1.0
+
+
+func curio_regular_consumable_pool() -> Array:
+	return Curios.REGULAR_CONSUMABLES.duplicate()
+
+
+func add_random_regular_consumable(rng: RandomNumberGenerator) -> StringName:
+	var id: StringName = Curios.REGULAR_CONSUMABLES[rng.randi_range(0, Curios.REGULAR_CONSUMABLES.size() - 1)]
+	add_extra_card(id)
+	return id
+
+
+func notify(text: String, color: Color = Color("ffe07a")) -> void:
+	if text == "":
+		return
+	notice_log.append(text)
+	if is_inside_tree():
+		var n = get_node_or_null("/root/Notice")
+		if n != null and n.has_method("push"):
+			n.push(text, color)
+
+
+func material_display_name(key: String) -> String:
+	match key:
+		"iron": return "铁锭"
+		"diamond": return "钻石"
+		"gunpowder": return "火药"
+		"carrot": return "胡萝卜"
+	return key
+
+
+func curio_remaining_uses(id: StringName) -> int:
+	var d: Dictionary = Curios.def(id)
+	if not bool(d.get("destructible", false)):
+		return -1
+	if curios_destroyed.has(id):
+		return 0
+	var total: int = int(d.get("uses", 1))
+	match id:
+		&"piece_of_cake":
+			return max(0, total - curio_counter(id, "success"))
+		&"copper_bulb", &"lead":
+			return max(0, total - curio_counter(id, "battles"))
+	return total
+
+
+func curio_pick_offers(count: int = 3) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var avail: Array = curio_pool_available()
+	var out: Array = []
+	for i in range(count):
+		var id: StringName = Curios.pick_random(rng, avail)
+		if id == &"":
+			break
+		out.append(id)
+		avail.erase(id)
+	return out
+
+
+func _curio_random_material(rng: RandomNumberGenerator) -> String:
+	var keys: Array = ["iron", "diamond", "gunpowder", "carrot"]
+	var k: String = keys[rng.randi_range(0, keys.size() - 1)]
+	match k:
+		"iron": iron += 1
+		"diamond": diamond += 1
+		"gunpowder": gunpowder += 1
+		"carrot": carrot += 1
+	return k
+
+
+func _curio_remove_extra_at(idx: int) -> void:
+	if idx < 0 or idx >= extra_cards.size():
+		return
+	extra_cards.remove_at(idx)
+	var ns: Array = []
+	for s in selected_idx:
+		var i: int = int(s)
+		if i < idx:
+			ns.append(i)
+		elif i > idx:
+			ns.append(i - 1)
+	selected_idx = ns
+
+
+func _curio_remove_effects(id: StringName) -> void:
+	var sid: String = String(id)
+	match sid:
+		"majang":
+			var bonus: int = curio_counter(&"majang", "hp")
+			if bonus > 0:
+				max_hp = max(1.0, max_hp - float(bonus))
+				curio_max_hp_bonus = max(0.0, curio_max_hp_bonus - float(bonus))
+		"block_of_emerald":
+			curio_shop_spend = 0
+		"village_hero":
+			curio_village_farmer = ""
+			curio_village_armorer = ""
+	curio_state.erase(sid)
+
+
+## 失去一个奇物（可以重新获取）；会移除它的持续效果和计数
+func lose_curio(id: StringName) -> void:
+	var idx: int = curios.find(id)
+	if idx < 0:
+		return
+	curios.remove_at(idx)
+	_curio_remove_effects(id)
+	notify("失去奇物：%s" % Curios.name_of(id), Color("ff8a8a"))
+
+
+## 损毁一个奇物（本局不可再获取）；会移除它的持续效果和计数
+func destroy_curio(id: StringName) -> void:
+	var idx: int = curios.find(id)
+	if idx < 0:
+		return
+	curios.remove_at(idx)
+	_curio_remove_effects(id)
+	if not curios_destroyed.has(id):
+		curios_destroyed.append(id)
+	notify("奇物损毁：%s" % Curios.name_of(id), Color("ff8a8a"))
+
+
+func _curio_trigger_emerald_bed() -> void:
+	var got: int = int(ceil(float(emerald) * 0.05))
+	emerald += got
+
+
+func _curio_trigger_cake() -> void:
+	if not has_curio(&"piece_of_cake"):
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	if rng.randf() < 0.5:
+		emerald += 40
+		var n: int = curio_add_counter(&"piece_of_cake", "success", 1)
+		if n >= 7:
+			destroy_curio(&"piece_of_cake")
+
+
+func _curio_weighted_increment(rng: RandomNumberGenerator) -> int:
+	# +1/+2/+3/+4/+5 权重 5/4/3/2/1
+	var weights: Array = [5, 4, 3, 2, 1]
+	var total: int = 15
+	var r: int = rng.randi_range(1, total)
+	var acc: int = 0
+	for i in range(weights.size()):
+		acc += int(weights[i])
+		if r <= acc:
+			return i + 1
+	return 1
+
+
+func _curio_new_enchant_ids() -> Array:
+	var out: Array = []
+	var chain: StringName = current_chain()
+	for id in Enchants.ENCHANTS.keys():
+		var d: Dictionary = Enchants.ENCHANTS[id]
+		if not d["chains"].has(chain):
+			continue
+		if enchants.has(id):
+			continue
+		var grp: StringName = d.get("group", &"")
+		if grp != &"":
+			var conflict: bool = false
+			for owned in enchants.keys():
+				if StringName(owned) != id and Enchants.ENCHANTS[owned].get("group", &"") == grp:
+					conflict = true
+					break
+			if conflict:
+				continue
+		out.append(id)
+	return out
+
+
+func _curio_upgrade_enchant_ids() -> Array:
+	var out: Array = []
+	for id in enchants.keys():
+		var d: Dictionary = Enchants.ENCHANTS.get(id, {})
+		if d.is_empty():
+			continue
+		if int(enchants[id]) < int(d["max"]):
+			out.append(id)
+	return out
+
+
+## 铁砧 / 五音的魔咒奖励。kind = &"anvil" 时随机 +1~+5；kind = &"five" 时新魔咒 1 级 / 已有 +1。
+func _curio_grant_enchant(kind: StringName) -> String:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var news: Array = _curio_new_enchant_ids()
+	if not news.is_empty():
+		var id: StringName = news[rng.randi_range(0, news.size() - 1)]
+		var mx: int = int(Enchants.ENCHANTS[id]["max"])
+		var inc: int = _curio_weighted_increment(rng) if kind == &"anvil" else 1
+		enchants[id] = mini(inc, mx)
+		return Enchants.name_of(id, int(enchants[id]))
+	var ups: Array = _curio_upgrade_enchant_ids()
+	if ups.is_empty():
+		return ""
+	var uid: StringName = ups[rng.randi_range(0, ups.size() - 1)]
+	var mx2: int = int(Enchants.ENCHANTS[uid]["max"])
+	var add: int = _curio_weighted_increment(rng) if kind == &"anvil" else 1
+	enchants[uid] = mini(int(enchants[uid]) + add, mx2)
+	return Enchants.name_of(uid, int(enchants[uid]))
+
+
+func _curio_trigger_five_rewards(ctx: Dictionary = {}) -> void:
+	# 结算顺序：绿宝石 -> 掉落物 -> 消耗牌 -> 魔咒 -> 奇物
+	emerald += 100
+	notify("五音：获得 100 绿宝石")
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var drop_key: String = _curio_random_material(rng)
+	notify("五音：获得掉落物：%s" % material_display_name(drop_key))
+	var card_id: StringName = add_random_regular_consumable(rng)
+	notify("五音：获得消耗牌：%s" % Content.card_name(card_id))
+	var enchant_text: String = _curio_grant_enchant(&"five")
+	if enchant_text != "":
+		notify("五音：获得魔咒：%s" % enchant_text)
+	else:
+		notify("五音：魔咒已满，无效果", Color("93a3ac"))
+	var cid: StringName = Curios.pick_random(rng, curio_pool_available())
+	if cid != &"":
+		acquire_curio(cid, ctx)
+	else:
+		notify("五音：没有可获得的奇物", Color("93a3ac"))
+
+
+func _curio_loss_resource() -> bool:
+	var cats: Array = []
+	if not curios.is_empty():
+		cats.append("curio")
+	if iron > 0 or diamond > 0 or gunpowder > 0 or carrot > 0:
+		cats.append("drop")
+	if emerald > 0:
+		cats.append("emerald")
+	if not extra_cards.is_empty():
+		cats.append("consumable")
+	if not enchants.is_empty():
+		cats.append("enchant")
+	if cats.is_empty():
+		notify("唱片碎片：没有可失去的资源", Color("93a3ac"))
+		return false
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var cat: String = cats[rng.randi_range(0, cats.size() - 1)]
+	match cat:
+		"curio":
+			var ci: int = rng.randi_range(0, curios.size() - 1)
+			lose_curio(curios[ci])
+		"drop":
+			var ks: Array = []
+			if iron > 0: ks.append("iron")
+			if diamond > 0: ks.append("diamond")
+			if gunpowder > 0: ks.append("gunpowder")
+			if carrot > 0: ks.append("carrot")
+			var k: String = ks[rng.randi_range(0, ks.size() - 1)]
+			match k:
+				"iron": iron -= 1
+				"diamond": diamond -= 1
+				"gunpowder": gunpowder -= 1
+				"carrot": carrot -= 1
+			notify("唱片碎片：失去 %s" % material_display_name(k), Color("ff8a8a"))
+		"emerald":
+			var lost: int = min(50, emerald)
+			emerald = max(0, emerald - 50)
+			notify("唱片碎片：失去 %d 绿宝石" % lost, Color("ff8a8a"))
+		"consumable":
+			var ci2: int = rng.randi_range(0, extra_cards.size() - 1)
+			var lost_card: StringName = StringName(extra_cards[ci2])
+			_curio_remove_extra_at(ci2)
+			notify("唱片碎片：失去消耗牌：%s" % Content.card_name(lost_card), Color("ff8a8a"))
+		"enchant":
+			var ekeys: Array = enchants.keys()
+			var eid = ekeys[rng.randi_range(0, ekeys.size() - 1)]
+			var old_lv: int = int(enchants[eid])
+			enchants[eid] = old_lv - 1
+			if int(enchants[eid]) <= 0:
+				enchants.erase(eid)
+			notify("唱片碎片：失去魔咒 %s（等级 -1）" % Enchants.name_of(eid, old_lv), Color("ff8a8a"))
+	return true
+
+
+func _curio_total_fragments() -> int:
+	return curio_count(&"disc_fragment_5") + curio_count(&"disc_copy")
+
+
+## 唱片碎片结算：随机失去 → 50% 复制碎片 → 检查 5 个 → 五音
+func _curio_trigger_disc_fragment(ctx: Dictionary = {}) -> void:
+	if not has_curio(&"disc_fragment_5"):
+		return
+	_curio_loss_resource()
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	if rng.randf() < 0.5:
+		acquire_curio(&"disc_copy")
+	if _curio_total_fragments() >= 5:
+		# 失去所有唱片碎片与复制碎片
+		var lost_orig: int = curio_count(&"disc_fragment_5")
+		var lost_copy: int = curio_count(&"disc_copy")
+		var parts: Array = []
+		if lost_orig > 0:
+			parts.append("唱片碎片×%d" % lost_orig)
+		if lost_copy > 0:
+			parts.append("复制碎片×%d" % lost_copy)
+		notify("失去所有：%s" % "、".join(parts), Color("ff8a8a"))
+		var keep: Array = []
+		for c in curios:
+			if c != &"disc_fragment_5" and c != &"disc_copy":
+				keep.append(c)
+		curios = keep
+		# 五音是正常“获得”，会触发五音效果
+		acquire_curio(&"music_disc_5", ctx)
+		curio_state.erase("disc_fragment_5")
+
+
+func _curio_after_acquire(id: StringName, ctx: Dictionary = {}) -> void:
+	match String(id):
+		"emerald_bed":
+			_curio_trigger_emerald_bed()
+		"crafter":
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
+			for i in range(3):
+				add_random_regular_consumable(rng)
+		"majang":
+			if not curio_state.has("majang"):
+				curio_state["majang"] = {"hp": 0}
+		"creeper_cape":
+			diamond += 8
+		"music_disc_5":
+			_curio_trigger_five_rewards(ctx)
+		"ruby":
+			emerald += emerald
+		"anvil":
+			var enchant_text: String = _curio_grant_enchant(&"anvil")
+			if enchant_text != "":
+				notify("获得魔咒：%s" % enchant_text)
+		"piece_of_cake":
+			_curio_trigger_cake()
+		"block_of_emerald":
+			curio_shop_spend = 0
+		"bottle_enchanting":
+			add_xp(8)
+		"hay_bale":
+			for i in range(3):
+				add_extra_card(&"bread_free")
+		"disc_fragment_5":
+			_curio_trigger_disc_fragment(ctx)
+		"village_hero":
+			if bool(ctx.get("in_shop", false)):
+				trigger_village_hero_shop()
+
+
+## 获得一个奇物；返回是否成功。ctx 可带 {"in_shop": true}
+func acquire_curio(id: StringName, ctx: Dictionary = {}) -> bool:
+	if not Curios.has_def(id):
+		return false
+	if id == &"disc_copy":
+		curios.append(id)
+		notify("获得奇物：%s" % Curios.name_of(id))
+		return true
+	if id == &"disc_fragment_5" and has_curio(&"music_disc_5"):
+		return false
+	if has_curio(id) or curios_destroyed.has(id):
+		return false
+	curios.append(id)
+	notify("获得奇物：%s" % Curios.name_of(id))
+	_curio_after_acquire(id, ctx)
+	return true
+
+
+## 每进入一个新节点只结算一次“进入新节点”奇物效果。新获得的奇物同一节点不会再次触发。
+func trigger_new_node_curios() -> void:
+	if curio_node_triggered == node_index:
+		return
+	curio_node_triggered = node_index
+	var list: Array = curios.duplicate()
+	for id in list:
+		if not has_curio(id):
+			continue
+		match id:
+			&"emerald_bed":
+				_curio_trigger_emerald_bed()
+			&"piece_of_cake":
+				_curio_trigger_cake()
+			&"disc_fragment_5":
+				_curio_trigger_disc_fragment()
+			&"music_disc_5":
+				_curio_trigger_five_rewards()
+
+
+# ---------------------------------------------------------------- 商店奇物
+
+func _roll_curio_shop() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var avail: Array = curio_pool_available()
+	var counts: Dictionary = {}
+	var r: float = rng.randf()
+	if r < 0.10:
+		counts = {3: 1, 2: 2, 1: 3}
+	elif r < 0.40:
+		counts = {3: 0, 2: 2, 1: 3}
+	else:
+		counts = {3: 0, 2: 2, 1: 2}
+	curio_shop_offer = []
+	for tier in [3, 2, 1]:
+		var n: int = int(counts.get(tier, 0))
+		if n <= 0:
+			continue
+		curio_shop_offer.append_array(Curios.pick_random_tier(rng, avail, tier, n))
+
+
+func trigger_village_hero_shop() -> void:
+	if not has_curio(&"village_hero"):
+		return
+	if curio_village_shop_node != node_index:
+		curio_village_shop_node = node_index
+		curio_village_triggered = false
+		curio_village_farmer = ""
+		curio_village_armorer = ""
+	if curio_village_triggered:
+		return
+	curio_village_triggered = true
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	curio_village_farmer = String(FARMER_KEYS[rng.randi_range(0, FARMER_KEYS.size() - 1)])
+	curio_village_armorer = String(ARMORER_KEYS[rng.randi_range(0, ARMORER_KEYS.size() - 1)])
+
+
+func begin_shop_curios() -> void:
+	if curio_shop_node != node_index:
+		curio_shop_node = node_index
+		curio_shop_offer = []
+		curio_shop_bought = []
+		curio_shop_spend = 0
+		curio_shop_refunded = false
+		curio_village_shop_node = node_index
+		curio_village_triggered = false
+		curio_village_farmer = ""
+		curio_village_armorer = ""
+		_roll_curio_shop()
+	elif curio_shop_offer.is_empty():
+		_roll_curio_shop()
+	if has_curio(&"village_hero"):
+		trigger_village_hero_shop()
+
+
+## 记录本商店区域内、获得宝石返利之后的实际消费；返回是否触发了返利
+func curio_shop_add_spend(amount: int) -> bool:
+	if amount <= 0:
+		return false
+	curio_shop_spend += amount
+	if has_curio(&"block_of_emerald") and not curio_shop_refunded and curio_shop_spend >= 400:
+		emerald += 200
+		curio_shop_refunded = true
+		return true
+	return false
+
+
+# ---------------------------------------------------------------- 战斗奇物快照
+
+func _curio_lead_target_index(rng: RandomNumberGenerator) -> int:
+	var cand: Array = []
+	for i in range(last_enemies.size()):
+		var eid: StringName = StringName(last_enemies[i])
+		if eid == &"llama":
+			continue
+		var data = Content.enemy(eid)
+		if data != null and not data.is_boss:
+			cand.append(i)
+	if cand.is_empty():
+		return -1
+	return int(cand[rng.randi_range(0, cand.size() - 1)])
+
+
+## 进入战斗时建立奇物快照。失败重试或返回主菜单继续时复用这个快照。
+func prepare_battle_curios() -> void:
+	if curio_battle_active and not curio_battle_snapshot.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var snap: Dictionary = {}
+	snap["mahjong_gain"] = 1 if (has_curio(&"majang") and curio_counter(&"majang", "hp") < 5) else 0
+	snap["temp_cards"] = ["enchanted_apple"] if has_curio(&"majang") else []
+	snap["stew"] = []
+	if has_curio(&"suspicious_stew"):
+		var pos: Array = [&"strength", &"haste", &"resistance"]
+		var a: int = rng.randi_range(0, pos.size() - 1)
+		var b: int = rng.randi_range(0, pos.size() - 2)
+		if b >= a:
+			b += 1
+		snap["stew"] = [
+			{"id": String(pos[a]), "level": 1, "turns": 2},
+			{"id": String(pos[b]), "level": 1, "turns": 2},
+		]
+	snap["copper_bulb"] = has_curio(&"copper_bulb")
+	snap["flint"] = has_curio(&"flint_and_steel")
+	snap["cat"] = has_curio(&"music_disc_cat")
+	snap["lead"] = has_curio(&"lead")
+	snap["lead_index"] = _curio_lead_target_index(rng) if snap["lead"] else -1
+	snap["speed_mult"] = curio_speed_multiplier()
+	snap["damage_bonus"] = curio_damage_bonus()
+	snap["crafter"] = has_curio(&"crafter")
+	snap["respawn_anchor"] = has_curio(&"respawn_anchor")
+	snap["selected_idx"] = selected_idx.duplicate()
+	curio_battle_snapshot = snap
+	curio_battle_active = true
+	save_run()
+
+
+func clear_battle_curio_snapshot() -> void:
+	curio_battle_active = false
+	curio_battle_snapshot = {}
+
+
+## 战斗胜利时提交战斗内奇物的成长/消耗/损毁。cost 为本场打出的消耗牌数；cat_used 为小猫唱片是否实际生效。
+func commit_battle_curios(cost: int, cat_used: bool) -> void:
+	if not curio_battle_active:
+		return
+	var snap: Dictionary = curio_battle_snapshot
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	# 牛爷爷：增伤累计 + 补充常规消耗牌
+	if bool(snap.get("crafter", false)) and has_curio(&"crafter"):
+		curio_add_counter(&"crafter", "cost", cost)
+		for i in range(mini(3, cost)):
+			add_random_regular_consumable(rng)
+	# 麻将：生命上限成长
+	if int(snap.get("mahjong_gain", 0)) > 0 and has_curio(&"majang"):
+		var gain: int = int(snap["mahjong_gain"])
+		max_hp += float(gain)
+		curio_max_hp_bonus += float(gain)
+		curio_add_counter(&"majang", "hp", gain)
+	# 铜光焕发：计数、损毁
+	if bool(snap.get("copper_bulb", false)) and has_curio(&"copper_bulb"):
+		var cb: int = curio_add_counter(&"copper_bulb", "battles", 1)
+		if cb >= 3:
+			destroy_curio(&"copper_bulb")
+	# 谜之炖菜：触发即损毁
+	if not Array(snap.get("stew", [])).is_empty() and has_curio(&"suspicious_stew"):
+		destroy_curio(&"suspicious_stew")
+	# 流浪拴绳：每次胜利计 1 次
+	if bool(snap.get("lead", false)) and has_curio(&"lead"):
+		var lc: int = curio_add_counter(&"lead", "battles", 1)
+		if lc >= 2:
+			destroy_curio(&"lead")
+	# 小猫唱片：本场实际挡过一次爆炸
+	if bool(snap.get("cat", false)) and cat_used and has_curio(&"music_disc_cat"):
+		destroy_curio(&"music_disc_cat")
+	clear_battle_curio_snapshot()
+
+
+## 新开局三选一奖励：emerald / materials / curio
+## 奖励在起始节点内获得；因此起始节点的“进入新节点”奇物效果不再重复触发。
+func grant_start_reward(kind: StringName, chosen_curio: StringName = &"") -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	match String(kind):
+		"emerald":
+			emerald += 100
+			notify("开局奖励：获得 100 绿宝石")
+		"materials":
+			var before: Dictionary = {"iron": iron, "diamond": diamond, "gunpowder": gunpowder, "carrot": carrot}
+			for i in range(3):
+				_curio_random_material(rng)
+			var parts: Array = []
+			if iron > int(before["iron"]):
+				parts.append("%d 铁锭" % (iron - int(before["iron"])))
+			if diamond > int(before["diamond"]):
+				parts.append("%d 钻石" % (diamond - int(before["diamond"])))
+			if gunpowder > int(before["gunpowder"]):
+				parts.append("%d 火药" % (gunpowder - int(before["gunpowder"])))
+			if carrot > int(before["carrot"]):
+				parts.append("%d 胡萝卜" % (carrot - int(before["carrot"])))
+			notify("开局奖励：获得 " + "、".join(parts))
+		"curio":
+			var cid: StringName = chosen_curio
+			if cid == &"" or not curio_pool_available().has(cid):
+				cid = curio_pick_random(rng)
+			if cid != &"":
+				acquire_curio(cid)
+			else:
+				notify("开局奖励：没有可获得的奇物", Color("93a3ac"))
+	# 起始节点视为已经进入；开局奇物只触发“获得时”效果，不再触发一次“进入新节点”
+	curio_node_triggered = node_index
 
 
 func start_event(id: StringName) -> void:

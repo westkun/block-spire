@@ -24,6 +24,7 @@ var _body: Label
 var _outcome: Label
 var _options_root: Control
 var _end_button: Button
+var _gem_label: Label
 
 
 func _ready() -> void:
@@ -51,6 +52,19 @@ func _ready() -> void:
 		print("FLOW after_option max_hp=%s" % RunState.max_hp)
 		await get_tree().create_timer(0.3).timeout
 		_on_end_event()
+	if OS.get_cmdline_user_args().has("--autobattle"):
+		await get_tree().create_timer(0.25).timeout
+		var anode: Dictionary = Events.get_node(RunState.event_id, RunState.event_node)
+		var aopts: Array = anode.get("options", [])
+		if not aopts.is_empty():
+			_on_option(aopts[0])
+	if OS.get_cmdline_user_args().has("--gemtest"):
+		await get_tree().create_timer(0.25).timeout
+		var gnode: Dictionary = Events.get_node(RunState.event_id, RunState.event_node)
+		var gopts: Array = gnode.get("options", [])
+		if not gopts.is_empty():
+			_on_option(gopts[0])
+			print("GEMTEST emerald=%d label=%s event_node=%s" % [RunState.emerald, _gem_label.text, RunState.event_node])
 	if OS.get_cmdline_user_args().has("--auto"):
 		get_tree().quit()
 
@@ -140,11 +154,11 @@ func _build() -> void:
 	_options_root.position = Vector2(inner_x, PANEL_Y + 184)
 	_options_root.size = Vector2(inner_w, OPT_H * 3.0 + OPT_GAP * 2.0)
 
-	var gem := UIKit.make_label("绿宝石 %d" % RunState.emerald, 12, Color("3ddc84"))
-	gem.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	add_child(gem)
-	gem.position = Vector2(436, 14)
-	gem.size = Vector2(188, 16)
+	_gem_label = UIKit.make_label("绿宝石 %d" % RunState.emerald, 12, Color("3ddc84"))
+	_gem_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	add_child(_gem_label)
+	_gem_label.position = Vector2(436, 14)
+	_gem_label.size = Vector2(188, 16)
 
 	_end_button = Button.new()
 	_end_button.text = "结束事件"
@@ -157,6 +171,8 @@ func _build() -> void:
 # ---------------------------------------------------------------- 渲染
 
 func _render() -> void:
+	if _gem_label != null:
+		_gem_label.text = "绿宝石 %d" % RunState.emerald
 	var ev: Dictionary = Events.get_event(RunState.event_id)
 	_title.text = String(ev.get("title", "事件"))
 	_tag.text = "事件"
@@ -335,9 +351,12 @@ func _on_option(opt: Dictionary) -> void:
 		RunState.pending_battle_reward = int(out.get("battle_reward", 0))
 		RunState.event_battle_buff = out.get("battle_buff", {})
 		RunState.event_battle_buff2 = out.get("battle_buff2", {})
-		if not out.get("battle_enemies", []).is_empty():
-			RunState.last_enemies = out["battle_enemies"]
-			RunState.event_battle_delay = float(out.get("battle_delay", 0.0))
+		var battle_enemies: Array = out.get("battle_enemies", [])
+		if battle_enemies.is_empty():
+			# 事件没有写死敌人时，兜底用当前节点的怪物，绝对不能进空战斗
+			battle_enemies = RunState.enemies_for_node()
+		RunState.last_enemies = battle_enemies
+		RunState.event_battle_delay = float(out.get("battle_delay", 0.0))
 		RunState.event_text = "你击退了怪物。"
 		RunState.save_run()
 		get_tree().change_scene_to_file.call_deferred("res://src/ui/battle_scene.tscn")

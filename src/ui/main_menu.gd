@@ -3,6 +3,7 @@ extends Control
 
 const UIKit = preload("res://src/ui/ui_kit.gd")
 const Content = preload("res://src/data/content.gd")
+const Curios = preload("res://src/data/curios.gd")
 
 const WEAPONS := [
 	{"id": &"wood_sword", "icon": "res://assets/weapons/wooden_sword.png"},
@@ -11,12 +12,23 @@ const WEAPONS := [
 
 var _selected: StringName = &"wood_sword"
 var _panels := {}
-const VERSION := "v0.1.8"
+const VERSION := "v0.1.9"
+
+const START_REWARDS := [
+	{"id": &"emerald", "title": "100 绿宝石", "desc": ["开局立刻获得", "100 绿宝石", "", "稳健的起步资金"]},
+	{"id": &"materials", "title": "3 随机掉落物", "desc": ["获得 3 个随机掉落物", "铁锭 / 钻石", "火药 / 胡萝卜", "可重复"]},
+	{"id": &"curio", "title": "奇物三选一", "desc": ["随机抽出 3 个奇物", "从中选择 1 个获得", "3/2/1 星权重 1/3/6", "立刻触发获得时效果"]},
+]
 
 var _menu_root: Control
 var _weapon_root: Control
 var _difficulty_root: Control
 var _diff_panels := {}
+var _reward_root: Control
+var _reward_panels := {}
+var _reward_choice: StringName = &"emerald"
+var _curio_offer_root: Control
+var _curio_offer_holder: Control
 var _difficulty: StringName = &"easy"
 var _continue_btn: Button
 
@@ -159,6 +171,25 @@ func _ready() -> void:
 		RunState.start_event(ev_id)
 		get_tree().change_scene_to_file.call_deferred("res://src/ui/event_scene.tscn")
 		return
+	# 开发用：事件战斗未填敌人时的兜底测试
+	if OS.get_cmdline_user_args().has("--evempty"):
+		RunState.new_run(&"diamond_sword")
+		RunState.node_index = 3
+		RunState.event_battle = true
+		RunState.last_enemies = []
+		RunState.at_rest = false
+		get_tree().change_scene_to_file.call_deferred("res://src/ui/battle_scene.tscn")
+		return
+	# 开发用：直接进入「挖矿」事件的战斗节点
+	if OS.get_cmdline_user_args().has("--mined"):
+		RunState.new_run(&"diamond_sword")
+		RunState.node_index = 3
+		RunState.at_rest = false
+		RunState.start_event(&"mining")
+		RunState.event_node = "d"
+		RunState.save_run()
+		get_tree().change_scene_to_file.call_deferred("res://src/ui/event_scene.tscn")
+		return
 	if OS.get_cmdline_user_args().has("--zoo"):
 		RunState.new_run(&"wood_sword")
 		if OS.get_cmdline_user_args().has("--poison"):
@@ -207,6 +238,8 @@ func _ready() -> void:
 	_build_menu()
 	_build_weapon_select()
 	_build_difficulty_select()
+	_build_reward_select()
+	_build_curio_offer_select()
 	# 版本号和「更新内容」要加在最后，否则会被全屏的 _menu_root / _weapon_root 盖住
 	_build_version()
 	if OS.get_cmdline_user_args().has("--changelog"):
@@ -216,6 +249,11 @@ func _ready() -> void:
 		_show_weapon()
 	if OS.get_cmdline_user_args().has("--diffscreen"):
 		_show_difficulty()
+	if OS.get_cmdline_user_args().has("--rewards"):
+		_show_rewards()
+	if OS.get_cmdline_user_args().has("--curiooffers"):
+		RunState.new_run(&"wood_sword", &"easy")
+		_show_curio_choice(RunState.curio_pick_offers(3))
 
 
 func _build_background() -> void:
@@ -285,8 +323,13 @@ func _make_root() -> Control:
 
 ## 右下角版本号（主菜单和选武器界面都显示）
 const CHANGELOG := [
-	"v0.1.8",
-	"调整了普通/困难模式的怪物强度成长：每过 1 节点提高 10%，上限分别为 +50% / +100%",
+	"v0.1.9",
+	"新增奇物系统：休整界面可查看奇物，商店新增奇物商，包含 23 种奇物与五音/复制碎片",
+	"奇物效果覆盖战斗、商店、休整与附魔：牛爷爷、麻将、附魔金苹果、铜光焕发、谜之炖菜、小猫唱片、流浪拴绳、宝石返利、村庄英雄等",
+	"护盾改为多来源独立计时；横扫、TNT、状态伤害与抗性按新规则结算",
+	"新增附魔金苹果；盔甲商价格与附魔区域折扣调整",
+	"普通/困难模式节点数提升至 12/16；新开局增加三选一收益：100 绿宝石、3 随机掉落物或随机奇物三选一",
+	"奇物获得/失去与唱片碎片、五音的资源变化会弹出提示；奇物界面显示剩余次数与已损毁状态；商店商品可悬停查看描述",
 ]
 
 var _log_layer: Control
@@ -424,11 +467,11 @@ func _build_weapon_select() -> void:
 		x += 168.0
 
 	var start := Button.new()
-	start.text = "开 始 攀 登"
+	start.text = "下一步：选择开局收益"
 	_weapon_root.add_child(start)
-	start.position = Vector2(240, 292)
-	start.size = Vector2(160, 32)
-	start.pressed.connect(_on_start)
+	start.position = Vector2(224, 292)
+	start.size = Vector2(192, 32)
+	start.pressed.connect(_show_rewards)
 
 	var back := Button.new()
 	back.text = "返回"
@@ -466,6 +509,183 @@ func _build_difficulty_select() -> void:
 	back.position = Vector2(24, 292)
 	back.size = Vector2(72, 32)
 	back.pressed.connect(_show_menu)
+
+
+func _build_reward_select() -> void:
+	_reward_root = _make_root()
+
+	var tip := UIKit.make_label("选择你的开局收益 · 三选一", 12, UIKit.C_DIM)
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_reward_root.add_child(tip)
+	tip.position = Vector2(0, 100)
+	tip.size = Vector2(640, 16)
+
+	var x := 74.0
+	for item in START_REWARDS:
+		_build_reward_panel(item, Vector2(x, 126))
+		x += 168.0
+
+	var start := Button.new()
+	start.text = "开 始 攀 登"
+	_reward_root.add_child(start)
+	start.position = Vector2(240, 292)
+	start.size = Vector2(160, 32)
+	start.pressed.connect(_on_start)
+
+	var back := Button.new()
+	back.text = "返回"
+	_reward_root.add_child(back)
+	back.position = Vector2(24, 292)
+	back.size = Vector2(72, 32)
+	back.pressed.connect(_show_weapon)
+
+
+func _build_reward_panel(item: Dictionary, pos: Vector2) -> void:
+	var root := Control.new()
+	root.position = pos
+	root.size = Vector2(156, 168)
+	_reward_root.add_child(root)
+	_reward_panels[item["id"]] = root
+
+	var frame := UIKit.nine_slice("panel", 8)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(frame)
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var sel_frame := UIKit.nine_slice("selected", 8)
+	sel_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(sel_frame)
+	sel_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.set_meta("sel_frame", sel_frame)
+
+	var btn := Button.new()
+	btn.flat = true
+	btn.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	root.add_child(btn)
+	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	btn.pressed.connect(_on_reward.bind(item["id"]))
+
+	var nm := UIKit.make_label(String(item["title"]), 12, UIKit.C_GOLD)
+	nm.add_theme_font_size_override("font_size", 18)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(nm)
+	nm.position = Vector2(0, 14)
+	nm.size = Vector2(156, 26)
+
+	var y := 52.0
+	for line in item["desc"]:
+		var l := UIKit.make_label(String(line), 12, UIKit.C_DIM)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(l)
+		l.position = Vector2(0, y)
+		l.size = Vector2(156, 16)
+		y += 18.0
+
+
+func _build_curio_offer_select() -> void:
+	_curio_offer_root = _make_root()
+
+	var tip := UIKit.make_label("开局奇物三选一 · 点击其中一个获得", 12, UIKit.C_DIM)
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_curio_offer_root.add_child(tip)
+	tip.position = Vector2(0, 100)
+	tip.size = Vector2(640, 16)
+
+	_curio_offer_holder = Control.new()
+	_curio_offer_root.add_child(_curio_offer_holder)
+	_curio_offer_holder.position = Vector2(0, 0)
+	_curio_offer_holder.size = Vector2(640, 360)
+
+	var back := Button.new()
+	back.text = "返回"
+	_curio_offer_root.add_child(back)
+	back.position = Vector2(24, 316)
+	back.size = Vector2(72, 30)
+	back.pressed.connect(_show_rewards)
+
+
+func _show_curio_choice(offers: Array) -> void:
+	_menu_root.visible = false
+	_weapon_root.visible = false
+	_difficulty_root.visible = false
+	_reward_root.visible = false
+	_curio_offer_root.visible = true
+	for c in _curio_offer_holder.get_children():
+		c.queue_free()
+	var xs: Array = [34.0, 230.0, 426.0]
+	for i in range(mini(offers.size(), 3)):
+		_build_curio_offer_panel(StringName(offers[i]), Vector2(float(xs[i]), 126.0))
+	if offers.is_empty():
+		var l := UIKit.make_label("没有可获得的奇物。", 12, UIKit.C_DIM)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_curio_offer_holder.add_child(l)
+		l.position = Vector2(0, 150)
+		l.size = Vector2(640, 16)
+
+
+func _build_curio_offer_panel(id: StringName, pos: Vector2) -> void:
+	var root := Control.new()
+	root.position = pos
+	root.size = Vector2(180, 188)
+	_curio_offer_holder.add_child(root)
+
+	var frame := UIKit.nine_slice("panel", 8)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(frame)
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var btn := Button.new()
+	btn.flat = true
+	btn.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	root.add_child(btn)
+	btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	btn.pressed.connect(_on_curio_offer.bind(id))
+
+	var icon := TextureRect.new()
+	icon.texture = load(Curios.icon_of(id))
+	icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(icon)
+	icon.position = Vector2(72, 8)
+	icon.size = Vector2(36, 36)
+
+	var tier: int = Curios.tier_of(id)
+	var title_text: String = Curios.name_of(id)
+	if tier > 0:
+		title_text += "  " + "★".repeat(tier)
+	var nm := UIKit.make_label(title_text, 12, UIKit.C_GOLD)
+	nm.add_theme_font_size_override("font_size", 14)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(nm)
+	nm.position = Vector2(0, 48)
+	nm.size = Vector2(180, 20)
+
+	var desc := UIKit.make_label(String(Curios.def(id).get("desc", "")), 9, UIKit.C_TEXT)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(desc)
+	desc.position = Vector2(10, 70)
+	desc.size = Vector2(160, 108)
+
+
+func _on_curio_offer(id: StringName) -> void:
+	RunState.grant_start_reward(&"curio", id)
+	RunState.at_rest = true
+	RunState.save_run()
+	get_tree().change_scene_to_file.call_deferred("res://src/ui/rest_scene.tscn")
 
 
 func _build_difficulty_panel(id: StringName, pos: Vector2) -> void:
@@ -537,6 +757,18 @@ func _refresh_difficulty() -> void:
 		var root = _diff_panels[id]
 		var sel = root.get_meta("sel_frame")
 		sel.modulate = Color(1, 1, 1, 1) if id == _difficulty else Color(1, 1, 1, 0)
+
+
+func _on_reward(id: StringName) -> void:
+	_reward_choice = id
+	_refresh_reward()
+
+
+func _refresh_reward() -> void:
+	for id in _reward_panels.keys():
+		var root = _reward_panels[id]
+		var sel = root.get_meta("sel_frame")
+		sel.modulate = Color(1, 1, 1, 1) if id == _reward_choice else Color(1, 1, 1, 0)
 
 
 func _build_weapon_panel(w: Dictionary, pos: Vector2) -> void:
@@ -615,6 +847,8 @@ func _show_menu() -> void:
 	_menu_root.visible = true
 	_weapon_root.visible = false
 	_difficulty_root.visible = false
+	_reward_root.visible = false
+	_curio_offer_root.visible = false
 	_continue_btn.disabled = not RunState.has_save()
 	_continue_btn.tooltip_text = "没有可继续的进度" if not RunState.has_save() else ""
 
@@ -623,6 +857,8 @@ func _show_weapon() -> void:
 	_menu_root.visible = false
 	_weapon_root.visible = true
 	_difficulty_root.visible = false
+	_reward_root.visible = false
+	_curio_offer_root.visible = false
 	_refresh_selection()
 
 
@@ -630,13 +866,25 @@ func _show_difficulty() -> void:
 	_menu_root.visible = false
 	_weapon_root.visible = false
 	_difficulty_root.visible = true
+	_reward_root.visible = false
+	_curio_offer_root.visible = false
 	_refresh_difficulty()
+
+
+func _show_rewards() -> void:
+	_menu_root.visible = false
+	_weapon_root.visible = false
+	_difficulty_root.visible = false
+	_reward_root.visible = true
+	_curio_offer_root.visible = false
+	_refresh_reward()
 
 
 func _on_new_game() -> void:
 	RunState.clear_save()
 	_selected = &"wood_sword"
 	_difficulty = &"easy"
+	_reward_choice = &"emerald"
 	_show_difficulty()
 
 
@@ -667,6 +915,12 @@ func _refresh_selection() -> void:
 
 func _on_start() -> void:
 	RunState.new_run(_selected, _difficulty)
+	if _reward_choice == &"curio":
+		var offers: Array = RunState.curio_pick_offers(3)
+		if not offers.is_empty():
+			_show_curio_choice(offers)
+			return
+	RunState.grant_start_reward(_reward_choice)
 	# 先落地营地：看一眼路线、进工作台，再点「进入战斗」打第一场
 	RunState.at_rest = true
 	RunState.save_run()
